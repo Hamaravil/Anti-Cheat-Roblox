@@ -7,11 +7,23 @@ local Service = {}
 
 local states = {}
 local playerConnections = {}
+local serviceConnections = {}
 local heartbeatConnection
 local started = false
 
-local function clock()
+local function now()
     return os.clock()
+end
+
+local function disconnectAll(connections)
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+    table.clear(connections)
+end
+
+local function finiteNumber(value)
+    return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
 local function getState(player)
@@ -25,8 +37,11 @@ local function getState(player)
         score = 0,
         profile = {
             MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
+            MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
+            MaxJumpHeight = Config.DEFAULT_MAX_JUMP_HEIGHT,
             MaxHorizontalSpeed = nil,
             AllowFlight = false,
+            AllowPhysicsMotion = false,
             IgnoreSpeedCheck = false,
             IgnoreNoclipCheck = false
         },
@@ -35,12 +50,15 @@ local function getState(player)
         humanoid = nil,
         root = nil,
         lastPosition = nil,
+        lastSampleAt = now(),
         nextSample = 0,
         graceUntil = 0,
         speedStrikes = 0,
         airborneSince = nil,
         lastFlightFlagAt = 0,
-        lastNoclipFlagAt = 0
+        lastNoclipFlagAt = 0,
+        lastPropertyFlagAt = 0,
+        characterConnections = {}
     }
 
     states[player] = state
@@ -53,10 +71,10 @@ function Service.Report(player, category, weight)
     end
 
     local state = getState(player)
-    local amount = math.clamp(tonumber(weight) or 1, 1, 100)
+    local amount = math.clamp(finiteNumber(weight) and weight or 1, 1, 100)
     state.score += amount
 
-    warn(string.format("[AntiCheat] %s | %s | +%d | score %.1f", player.Name, tostring(category), amount, state.score))
+    warn(string.format("[AntiCheat v%s] %s | %s | +%d | score %.1f", Config.VERSION, player.Name, tostring(category), amount, state.score))
 
     if Config.KICK_ENABLED and state.score >= Config.KICK_SCORE then
         player:Kick("Se ha detectado actividad invalida. Si crees que es un error, contacta con el equipo del juego.")
@@ -70,38 +88,86 @@ function Service.GetScore(player)
     return state and state.score or 0
 end
 
+function Service.GetSnapshot(player)
+    local state = states[player]
+    if not state then
+        return {
+            Score = 0,
+            Version = Config.VERSION,
+            Profile = nil
+        }
+    end
+
+    return {
+        Score = state.score,
+        Version = Config.VERSION,
+        Profile = table.clone(state.profile)
+    }
+end
+
 function Service.GrantMovementGrace(player, duration)
+    if not player or not player:IsA("Player") or player.Parent ~= Players then
+        return false
+    end
+
     local state = getState(player)
-    local seconds = math.clamp(tonumber(duration) or 1, 0, 30)
-    state.graceUntil = math.max(state.graceUntil, clock() + seconds)
+    local seconds = math.clamp(finiteNumber(duration) and duration or 1, 0, Config.MOVEMENT_GRACE_MAX)
+    local timeNow = now()
+
+    state.graceUntil = math.max(state.graceUntil, timeNow + seconds)
     state.speedStrikes = 0
     state.airborneSince = nil
+    state.lastSampleAt = timeNow
 
-    if state.root then
+    if state.root and state.root.Parent then
         state.lastPosition = state.root.Position
-        state.nextSample = clock() + Config.SAMPLE_INTERVAL
     end
+
+    return true
+end
+
+local function applyMovementProfile(state)
+    local humanoid = state.humanoid
+    if not humanoid or not humanoid.Parent then
+        return
+    end
+
+    humanoid.WalkSpeed = state.profile.MaxWalkSpeed
+    humanoid.JumpPower = state.profile.MaxJumpPower
+    humanoid.JumpHeight = state.profile.MaxJumpHeight
 end
 
 function Service.SetMovementProfile(player, profile)
-    if type(profile) ~= "table" then
+    if not player or not player:IsA("Player") or player.Parent ~= Players or type(profile) ~= "table" then
         return false
     end
 
     local state = getState(player)
     local nextProfile = table.clone(state.profile)
+    local numericKeys = {
+        "MaxWalkSpeed",
+        "MaxJumpPower",
+        "MaxJumpHeight",
+        "MaxHorizontalSpeed"
+    }
+    local booleanKeys = {
+        "AllowFlight",
+        "AllowPhysicsMotion",
+        "IgnoreSpeedCheck",
+        "IgnoreNoclipCheck"
+    }
 
-    for _, key in ipairs({"MaxWalkSpeed", "MaxHorizontalSpeed"}) do
+    for _, key in ipairs(numericKeys) do
         local value = profile[key]
         if value ~= nil then
-            if type(value) ~= "number" or value ~= value or value < 0 or value > 500 then
+            if value ~= false and (not finiteNumber(value) or value < 0 or value > 500) then
                 return false
             end
             nextProfile[key] = value
         end
     end
 
-    for _, key in ipairs({"AllowFlight", "IgnoreSpeedCheck", "IgnoreNoclipCheck"}) do
+    for _, key in ipairs(booleanKeys) do
         local value = profile[key]
         if value ~= nil then
             if type(value) ~= "boolean" then
@@ -112,8 +178,22 @@ function Service.SetMovementProfile(player, profile)
     end
 
     state.profile = nextProfile
+    applyMovementProfile(state)
     Service.GrantMovementGrace(player, 1)
     return true
+end
+
+function Service.ResetMovementProfile(player)
+    return Service.SetMovementProfile(player, {
+        MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
+        MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
+        MaxJumpHeight = Config.DEFAULT_MAX_JUMP_HEIGHT,
+        MaxHorizontalSpeed = false,
+        AllowFlight = false,
+        AllowPhysicsMotion = false,
+        IgnoreSpeedCheck = false,
+        IgnoreNoclipCheck = false
+    })
 end
 
 function Service.CheckRemote(player, key, capacity, refillPerSecond)
@@ -126,11 +206,9 @@ function Service.CheckRemote(player, key, capacity, refillPerSecond)
     end
 
     local state = getState(player)
-    local maxCapacity = Config.MAX_REMOTE_CAPACITY
-    local maxRefill = Config.MAX_REMOTE_REFILL
-    local cap = math.clamp(tonumber(capacity) or 8, 1, maxCapacity)
-    local refill = math.clamp(tonumber(refillPerSecond) or 4, 0.1, maxRefill)
-    local timeNow = clock()
+    local cap = math.clamp(finiteNumber(capacity) and capacity or 8, 1, Config.MAX_REMOTE_CAPACITY)
+    local refill = math.clamp(finiteNumber(refillPerSecond) and refillPerSecond or 4, 0.1, Config.MAX_REMOTE_REFILL)
+    local timeNow = now()
     local bucket = state.remoteBuckets[key]
 
     if not bucket then
@@ -159,33 +237,38 @@ function Service.CheckRemote(player, key, capacity, refillPerSecond)
     return false
 end
 
-local function attachCharacter(player, character)
-    local state = getState(player)
-    state.character = character
-    state.humanoid = nil
-    state.root = nil
-    state.lastPosition = nil
-    state.speedStrikes = 0
-    state.airborneSince = nil
-    state.graceUntil = clock() + Config.SPAWN_GRACE_SECONDS
+local function auditMovementProperties(player, state, timeNow)
+    if not Config.ENFORCE_MOVEMENT_PROPERTIES or timeNow < state.graceUntil then
+        return
+    end
 
-    task.spawn(function()
-        local humanoid = character:WaitForChild("Humanoid", 10)
-        local root = character:WaitForChild("HumanoidRootPart", 10)
+    local humanoid = state.humanoid
+    if not humanoid or not humanoid.Parent then
+        return
+    end
 
-        if not humanoid or not root or player.Character ~= character then
-            return
-        end
+    local profile = state.profile
+    local invalidProperty
 
-        state.humanoid = humanoid
-        state.root = root
-        state.lastPosition = root.Position
-        state.nextSample = clock() + Config.SAMPLE_INTERVAL
-    end)
+    if humanoid.WalkSpeed > profile.MaxWalkSpeed + Config.PROPERTY_TOLERANCE then
+        invalidProperty = "WalkSpeed"
+        humanoid.WalkSpeed = profile.MaxWalkSpeed
+    elseif humanoid.UseJumpPower and humanoid.JumpPower > profile.MaxJumpPower + Config.PROPERTY_TOLERANCE then
+        invalidProperty = "JumpPower"
+        humanoid.JumpPower = profile.MaxJumpPower
+    elseif not humanoid.UseJumpPower and humanoid.JumpHeight > profile.MaxJumpHeight + Config.PROPERTY_TOLERANCE then
+        invalidProperty = "JumpHeight"
+        humanoid.JumpHeight = profile.MaxJumpHeight
+    end
+
+    if invalidProperty and timeNow - state.lastPropertyFlagAt >= Config.PROPERTY_FLAG_COOLDOWN then
+        state.lastPropertyFlagAt = timeNow
+        Service.Report(player, "MovementProperty:" .. invalidProperty, Config.PROPERTY_FLAG_WEIGHT)
+    end
 end
 
-local function checkNoclip(state, previousPosition, currentPosition, timeNow)
-    if not Config.NOCLIP_CHECK_ENABLED or state.profile.IgnoreNoclipCheck then
+local function checkNoclip(player, state, previousPosition, currentPosition, timeNow)
+    if not Config.NOCLIP_CHECK_ENABLED or state.profile.IgnoreNoclipCheck or state.profile.AllowPhysicsMotion then
         return
     end
 
@@ -193,12 +276,7 @@ local function checkNoclip(state, previousPosition, currentPosition, timeNow)
         return
     end
 
-    local direction = Vector3.new(
-        currentPosition.X - previousPosition.X,
-        0,
-        currentPosition.Z - previousPosition.Z
-    )
-
+    local direction = currentPosition - previousPosition
     if direction.Magnitude < 2 then
         return
     end
@@ -213,7 +291,7 @@ local function checkNoclip(state, previousPosition, currentPosition, timeNow)
 
     if result and result.Instance and result.Instance.CanCollide then
         state.lastNoclipFlagAt = timeNow
-        Service.Report(state.player, "Noclip", Config.NOCLIP_FLAG_WEIGHT)
+        Service.Report(player, "Noclip", Config.NOCLIP_FLAG_WEIGHT)
     end
 end
 
@@ -225,9 +303,14 @@ local function samplePlayer(player, state, timeNow)
         return
     end
 
+    auditMovementProperties(player, state, timeNow)
+
     local currentPosition = root.Position
     local previousPosition = state.lastPosition
+    local elapsed = math.max(0.05, timeNow - state.lastSampleAt)
+
     state.lastPosition = currentPosition
+    state.lastSampleAt = timeNow
 
     if not previousPosition then
         return
@@ -248,14 +331,13 @@ local function samplePlayer(player, state, timeNow)
         return
     end
 
-    local elapsed = math.max(Config.SAMPLE_INTERVAL, timeNow - (state.lastSample or timeNow - Config.SAMPLE_INTERVAL))
-    state.lastSample = timeNow
+    local profile = state.profile
+    local speedCheckAllowed = not profile.IgnoreSpeedCheck and not profile.AllowPhysicsMotion and not humanoid.SeatPart
 
-    if Config.SPEED_CHECK_ENABLED and not state.profile.IgnoreSpeedCheck and not humanoid.SeatPart then
+    if Config.SPEED_CHECK_ENABLED and speedCheckAllowed then
         local horizontalDistance = Vector3.new(displacement.X, 0, displacement.Z).Magnitude
         local horizontalSpeed = horizontalDistance / elapsed
-        local expectedWalkSpeed = math.max(humanoid.WalkSpeed, state.profile.MaxWalkSpeed, Config.DEFAULT_MAX_WALK_SPEED)
-        local maxSpeed = state.profile.MaxHorizontalSpeed or (expectedWalkSpeed * Config.SPEED_MULTIPLIER + Config.SPEED_ALLOWANCE)
+        local maxSpeed = profile.MaxHorizontalSpeed or (profile.MaxWalkSpeed * Config.SPEED_MULTIPLIER + Config.SPEED_ALLOWANCE)
 
         if horizontalSpeed > maxSpeed then
             state.speedStrikes += 1
@@ -266,11 +348,13 @@ local function samplePlayer(player, state, timeNow)
         else
             state.speedStrikes = math.max(0, state.speedStrikes - 1)
         end
+    else
+        state.speedStrikes = 0
     end
 
-    checkNoclip(state, previousPosition, currentPosition, timeNow)
+    checkNoclip(player, state, previousPosition, currentPosition, timeNow)
 
-    if Config.FLIGHT_CHECK_ENABLED and not state.profile.AllowFlight then
+    if Config.FLIGHT_CHECK_ENABLED and not profile.AllowFlight and not profile.AllowPhysicsMotion then
         if humanoid.FloorMaterial == Enum.Material.Air then
             state.airborneSince = state.airborneSince or timeNow
             if timeNow - state.airborneSince >= Config.MAX_AIR_TIME and timeNow - state.lastFlightFlagAt >= Config.FLIGHT_FLAG_COOLDOWN then
@@ -283,14 +367,53 @@ local function samplePlayer(player, state, timeNow)
     end
 end
 
+local function detachCharacter(state)
+    disconnectAll(state.characterConnections)
+    state.character = nil
+    state.humanoid = nil
+    state.root = nil
+    state.lastPosition = nil
+    state.airborneSince = nil
+    state.speedStrikes = 0
+end
+
+local function attachCharacter(player, character)
+    local state = getState(player)
+    detachCharacter(state)
+    state.character = character
+    state.graceUntil = now() + Config.SPAWN_GRACE_SECONDS
+
+    task.spawn(function()
+        local humanoid = character:WaitForChild("Humanoid", 10)
+        local root = character:WaitForChild("HumanoidRootPart", 10)
+
+        if not humanoid or not root or player.Character ~= character or state.character ~= character then
+            return
+        end
+
+        state.humanoid = humanoid
+        state.root = root
+        state.lastPosition = root.Position
+        state.lastSampleAt = now()
+        state.nextSample = now() + Config.SAMPLE_INTERVAL
+        applyMovementProfile(state)
+
+        table.insert(state.characterConnections, humanoid.Died:Connect(function()
+            state.airborneSince = nil
+        end))
+    end)
+end
+
 local function addPlayer(player)
+    if states[player] then
+        return
+    end
+
     getState(player)
 
-    local characterConnection = player.CharacterAdded:Connect(function(character)
+    playerConnections[player] = player.CharacterAdded:Connect(function(character)
         attachCharacter(player, character)
     end)
-
-    playerConnections[player] = characterConnection
 
     if player.Character then
         attachCharacter(player, player.Character)
@@ -298,6 +421,11 @@ local function addPlayer(player)
 end
 
 local function removePlayer(player)
+    local state = states[player]
+    if state then
+        detachCharacter(state)
+    end
+
     local connection = playerConnections[player]
     if connection then
         connection:Disconnect()
@@ -314,15 +442,15 @@ function Service.Start()
 
     started = true
 
-    Players.PlayerAdded:Connect(addPlayer)
-    Players.PlayerRemoving:Connect(removePlayer)
+    table.insert(serviceConnections, Players.PlayerAdded:Connect(addPlayer))
+    table.insert(serviceConnections, Players.PlayerRemoving:Connect(removePlayer))
 
     for _, player in ipairs(Players:GetPlayers()) do
         addPlayer(player)
     end
 
     heartbeatConnection = RunService.Heartbeat:Connect(function(deltaTime)
-        local timeNow = clock()
+        local timeNow = now()
 
         for player, state in pairs(states) do
             state.score = math.max(0, state.score - Config.FLAG_DECAY_PER_SECOND * deltaTime)
@@ -346,6 +474,8 @@ function Service.Stop()
         heartbeatConnection:Disconnect()
         heartbeatConnection = nil
     end
+
+    disconnectAll(serviceConnections)
 
     for player in pairs(states) do
         removePlayer(player)
