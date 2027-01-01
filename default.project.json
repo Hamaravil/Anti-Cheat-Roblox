@@ -1,5 +1,5 @@
 {
-  "name": "RobloxAntiCheatV2",
+  "name": "RobloxAntiCheatV3",
   "tree": {
     "$className": "DataModel",
     "ServerScriptService": {
