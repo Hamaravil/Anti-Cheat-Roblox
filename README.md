@@ -120,6 +120,7 @@ Configura Tool con atributo numerico `Ammo`, opcionalmente `MaxAmmo`, y Attachme
 ```lua
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local WeaponGuard = require(game.ServerScriptService.AntiCheat.WeaponGuard)
+local CombatGuard = require(game.ServerScriptService.AntiCheat.CombatGuard)
 local FireRemote = ReplicatedStorage:WaitForChild("FireWeapon")
 
 WeaponGuard.BindHitscan(
@@ -139,7 +140,11 @@ WeaponGuard.BindHitscan(
         local model = result.Instance:FindFirstAncestorOfClass("Model")
         local humanoid = model and model:FindFirstChildOfClass("Humanoid")
         if humanoid and model ~= player.Character then
-            humanoid:TakeDamage(20)
+            CombatGuard.ApplyDamage(player, humanoid, 20, {
+                MaxRange = 450,
+                RequireLineOfSight = false,
+                AllowFriendlyFire = false
+            })
         end
     end
 )
