@@ -15,15 +15,15 @@ local function now()
     return os.clock()
 end
 
+local function finiteNumber(value)
+    return type(value) == "number" and value == value and math.abs(value) < math.huge
+end
+
 local function disconnectAll(connections)
     for _, connection in ipairs(connections) do
         connection:Disconnect()
     end
     table.clear(connections)
-end
-
-local function finiteNumber(value)
-    return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
 local function getState(player)
@@ -35,6 +35,8 @@ local function getState(player)
     state = {
         player = player,
         score = 0,
+        evidence = {},
+        kicked = false,
         profile = {
             MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
             MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
@@ -43,7 +45,8 @@ local function getState(player)
             AllowFlight = false,
             AllowPhysicsMotion = false,
             IgnoreSpeedCheck = false,
-            IgnoreNoclipCheck = false
+            IgnoreNoclipCheck = false,
+            IgnorePropertyCheck = false
         },
         remoteBuckets = {},
         character = nil,
@@ -58,11 +61,26 @@ local function getState(player)
         lastFlightFlagAt = 0,
         lastNoclipFlagAt = 0,
         lastPropertyFlagAt = 0,
+        lastVelocityFlagAt = 0,
         characterConnections = {}
     }
 
     states[player] = state
     return state
+end
+
+local function appendEvidence(state, category, weight)
+    local evidence = state.evidence
+    table.insert(evidence, {
+        Timestamp = os.time(),
+        Category = tostring(category),
+        Weight = weight,
+        Score = state.score
+    })
+
+    while #evidence > Config.MAX_EVIDENCE_PER_PLAYER do
+        table.remove(evidence, 1)
+    end
 end
 
 function Service.Report(player, category, weight)
@@ -73,10 +91,12 @@ function Service.Report(player, category, weight)
     local state = getState(player)
     local amount = math.clamp(finiteNumber(weight) and weight or 1, 1, 100)
     state.score += amount
+    appendEvidence(state, category, amount)
 
     warn(string.format("[AntiCheat v%s] %s | %s | +%d | score %.1f", Config.VERSION, player.Name, tostring(category), amount, state.score))
 
-    if Config.KICK_ENABLED and state.score >= Config.KICK_SCORE then
+    if Config.KICK_ENABLED and not state.kicked and state.score >= Config.KICK_SCORE then
+        state.kicked = true
         player:Kick("Se ha detectado actividad invalida. Si crees que es un error, contacta con el equipo del juego.")
     end
 
@@ -88,11 +108,25 @@ function Service.GetScore(player)
     return state and state.score or 0
 end
 
+function Service.GetEvidence(player)
+    local state = states[player]
+    if not state then
+        return {}
+    end
+
+    local copy = {}
+    for index, item in ipairs(state.evidence) do
+        copy[index] = table.clone(item)
+    end
+    return copy
+end
+
 function Service.GetSnapshot(player)
     local state = states[player]
     if not state then
         return {
             Score = 0,
+            Evidence = {},
             Version = Config.VERSION,
             Profile = nil
         }
@@ -100,6 +134,7 @@ function Service.GetSnapshot(player)
 
     return {
         Score = state.score,
+        Evidence = Service.GetEvidence(player),
         Version = Config.VERSION,
         Profile = table.clone(state.profile)
     }
@@ -154,7 +189,8 @@ function Service.SetMovementProfile(player, profile)
         "AllowFlight",
         "AllowPhysicsMotion",
         "IgnoreSpeedCheck",
-        "IgnoreNoclipCheck"
+        "IgnoreNoclipCheck",
+        "IgnorePropertyCheck"
     }
 
     for _, key in ipairs(numericKeys) do
@@ -192,7 +228,8 @@ function Service.ResetMovementProfile(player)
         AllowFlight = false,
         AllowPhysicsMotion = false,
         IgnoreSpeedCheck = false,
-        IgnoreNoclipCheck = false
+        IgnoreNoclipCheck = false,
+        IgnorePropertyCheck = false
     })
 end
 
@@ -238,7 +275,7 @@ function Service.CheckRemote(player, key, capacity, refillPerSecond)
 end
 
 local function auditMovementProperties(player, state, timeNow)
-    if not Config.ENFORCE_MOVEMENT_PROPERTIES or timeNow < state.graceUntil then
+    if not Config.ENFORCE_MOVEMENT_PROPERTIES or state.profile.IgnorePropertyCheck or timeNow < state.graceUntil then
         return
     end
 
@@ -286,8 +323,7 @@ local function checkNoclip(player, state, previousPosition, currentPosition, tim
     params.FilterDescendantsInstances = {state.character}
     params.RespectCanCollide = true
 
-    local origin = previousPosition + Vector3.new(0, 1.5, 0)
-    local result = workspace:Raycast(origin, direction, params)
+    local result = workspace:Raycast(previousPosition + Vector3.new(0, 1.5, 0), direction, params)
 
     if result and result.Instance and result.Instance.CanCollide then
         state.lastNoclipFlagAt = timeNow
@@ -332,7 +368,9 @@ local function samplePlayer(player, state, timeNow)
     end
 
     local profile = state.profile
-    local speedCheckAllowed = not profile.IgnoreSpeedCheck and not profile.AllowPhysicsMotion and not humanoid.SeatPart
+    local physicsAllowed = profile.AllowPhysicsMotion
+    local seated = humanoid.SeatPart ~= nil
+    local speedCheckAllowed = not profile.IgnoreSpeedCheck and not physicsAllowed and not seated
 
     if Config.SPEED_CHECK_ENABLED and speedCheckAllowed then
         local horizontalDistance = Vector3.new(displacement.X, 0, displacement.Z).Magnitude
@@ -352,9 +390,19 @@ local function samplePlayer(player, state, timeNow)
         state.speedStrikes = 0
     end
 
+    if Config.VELOCITY_CHECK_ENABLED and not physicsAllowed and not seated and timeNow - state.lastVelocityFlagAt >= Config.VELOCITY_FLAG_COOLDOWN then
+        local velocity = root.AssemblyLinearVelocity
+        local horizontalVelocity = Vector3.new(velocity.X, 0, velocity.Z).Magnitude
+
+        if horizontalVelocity > Config.MAX_HORIZONTAL_VELOCITY then
+            state.lastVelocityFlagAt = timeNow
+            Service.Report(player, "ExcessiveHorizontalVelocity", Config.VELOCITY_FLAG_WEIGHT)
+        end
+    end
+
     checkNoclip(player, state, previousPosition, currentPosition, timeNow)
 
-    if Config.FLIGHT_CHECK_ENABLED and not profile.AllowFlight and not profile.AllowPhysicsMotion then
+    if Config.FLIGHT_CHECK_ENABLED and not profile.AllowFlight and not physicsAllowed then
         if humanoid.FloorMaterial == Enum.Material.Air then
             state.airborneSince = state.airborneSince or timeNow
             if timeNow - state.airborneSince >= Config.MAX_AIR_TIME and timeNow - state.lastFlightFlagAt >= Config.FLIGHT_FLAG_COOLDOWN then
