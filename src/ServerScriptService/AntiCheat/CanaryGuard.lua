@@ -7,6 +7,7 @@ local CanaryGuard = {}
 
 local remote
 local connection
+local createdByGuard = false
 
 function CanaryGuard.Start()
     if connection then
@@ -28,6 +29,7 @@ function CanaryGuard.Start()
         remote = Instance.new("RemoteEvent")
         remote.Name = Config.CANARY_REMOTE_NAME
         remote.Parent = ReplicatedStorage
+        createdByGuard = true
     end
 
     connection = remote.OnServerEvent:Connect(function(player)
@@ -43,11 +45,12 @@ function CanaryGuard.Stop()
         connection = nil
     end
 
-    if remote and remote.Parent and remote.Name == Config.CANARY_REMOTE_NAME then
+    if createdByGuard and remote and remote.Parent and remote.Name == Config.CANARY_REMOTE_NAME then
         remote:Destroy()
     end
 
     remote = nil
+    createdByGuard = false
 end
 
 return CanaryGuard
