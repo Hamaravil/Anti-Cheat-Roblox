@@ -52,6 +52,7 @@ local function getState(player)
             MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
             MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
             MaxJumpHeight = Config.DEFAULT_MAX_JUMP_HEIGHT,
+            UseJumpPower = Config.DEFAULT_USE_JUMP_POWER,
             MaxHorizontalSpeed = nil,
             AllowFlight = false,
             AllowPhysicsMotion = false,
@@ -222,6 +223,7 @@ local function applyMovementProfile(state)
     end
 
     humanoid.WalkSpeed = state.profile.MaxWalkSpeed
+    humanoid.UseJumpPower = state.profile.UseJumpPower
     humanoid.JumpPower = state.profile.MaxJumpPower
     humanoid.JumpHeight = state.profile.MaxJumpHeight
 end
@@ -244,7 +246,8 @@ function Service.SetMovementProfile(player, profile)
         "AllowPhysicsMotion",
         "IgnoreSpeedCheck",
         "IgnoreNoclipCheck",
-        "IgnorePropertyCheck"
+        "IgnorePropertyCheck",
+        "UseJumpPower"
     }
     local allowed = {}
 
@@ -296,6 +299,7 @@ function Service.ResetMovementProfile(player)
         MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
         MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
         MaxJumpHeight = Config.DEFAULT_MAX_JUMP_HEIGHT,
+        UseJumpPower = Config.DEFAULT_USE_JUMP_POWER,
         MaxHorizontalSpeed = false,
         AllowFlight = false,
         AllowPhysicsMotion = false,
@@ -359,7 +363,10 @@ local function auditMovementProperties(player, state, timeNow)
     local profile = state.profile
     local invalidProperty
 
-    if humanoid.WalkSpeed > profile.MaxWalkSpeed + Config.PROPERTY_TOLERANCE then
+    if humanoid.UseJumpPower ~= profile.UseJumpPower then
+        invalidProperty = "UseJumpPower"
+        humanoid.UseJumpPower = profile.UseJumpPower
+    elseif humanoid.WalkSpeed > profile.MaxWalkSpeed + Config.PROPERTY_TOLERANCE then
         invalidProperty = "WalkSpeed"
         humanoid.WalkSpeed = profile.MaxWalkSpeed
     elseif humanoid.UseJumpPower and humanoid.JumpPower > profile.MaxJumpPower + Config.PROPERTY_TOLERANCE then
@@ -513,6 +520,7 @@ local function attachCharacter(player, character)
         MaxWalkSpeed = Config.DEFAULT_MAX_WALK_SPEED,
         MaxJumpPower = Config.DEFAULT_MAX_JUMP_POWER,
         MaxJumpHeight = Config.DEFAULT_MAX_JUMP_HEIGHT,
+        UseJumpPower = Config.DEFAULT_USE_JUMP_POWER,
         MaxHorizontalSpeed = nil,
         AllowFlight = false,
         AllowPhysicsMotion = false,
@@ -544,6 +552,7 @@ local function attachCharacter(player, character)
         table.insert(state.characterConnections, humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(audit))
         table.insert(state.characterConnections, humanoid:GetPropertyChangedSignal("JumpPower"):Connect(audit))
         table.insert(state.characterConnections, humanoid:GetPropertyChangedSignal("JumpHeight"):Connect(audit))
+        table.insert(state.characterConnections, humanoid:GetPropertyChangedSignal("UseJumpPower"):Connect(audit))
         table.insert(state.characterConnections, humanoid.Died:Connect(function()
             state.airborneSince = nil
         end))
