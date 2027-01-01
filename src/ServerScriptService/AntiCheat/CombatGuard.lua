@@ -27,11 +27,11 @@ function CombatGuard.ApplyDamage(attacker, targetHumanoid, amount, options)
     local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
     local attackerHumanoid = attackerCharacter and attackerCharacter:FindFirstChildOfClass("Humanoid")
 
-    if not attackerCharacter or not attackerRoot or not attackerHumanoid or attackerHumanoid.Health <= 0 then
+    if not attackerCharacter or not attackerCharacter:IsDescendantOf(workspace) or not attackerRoot or not attackerHumanoid or attackerHumanoid.Health <= 0 then
         return false, "attacker_not_alive"
     end
 
-    if not targetCharacter or not targetRoot or targetHumanoid.Health <= 0 or targetCharacter == attackerCharacter then
+    if not targetCharacter or not targetCharacter:IsDescendantOf(workspace) or not targetRoot or targetHumanoid.Health <= 0 or targetCharacter == attackerCharacter then
         return false, "invalid_target_state"
     end
 
