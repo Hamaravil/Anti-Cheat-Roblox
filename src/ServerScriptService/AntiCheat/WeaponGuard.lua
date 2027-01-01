@@ -101,7 +101,12 @@ function WeaponGuard.BindHitscan(remote, options, onHit)
 
     assert(settings.CanFire == nil or type(settings.CanFire) == "function", "CanFire must be a function or nil")
 
-    local connection = remote.OnServerEvent:Connect(function(player, direction)
+    local connection = remote.OnServerEvent:Connect(function(player, direction, ...)
+        if select("#", ...) > 0 then
+            Service.Report(player, "WeaponExtraArguments:" .. settings.ToolName, Config.WEAPON_INVALID_FLAG_WEIGHT)
+            return
+        end
+
         if not Service.CheckRemote(player, "WeaponFire:" .. settings.ToolName, settings.Capacity, settings.RefillPerSecond) then
             return
         end
