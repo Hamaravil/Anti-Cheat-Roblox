@@ -1,52 +1,53 @@
-# Roblox Anti-Cheat V3
+# Roblox Anti-Cheat V4
 
-Anti-cheat del lado del servidor para Roblox. V3 refuerza el control de movimiento, registra evidencias acotadas por jugador, endurece la validacion de remotos y añade disparos hitscan validados por el servidor.
+V4 es un conjunto de defensas del lado del servidor para Roblox. Refuerza validacion de movimiento, payloads remotos, armas hitscan, daño, economia y registro de evidencias. No existe un anti-cheat universal ni puede confiarse en la deteccion cliente-servidor como prueba absoluta.
 
-## Seguridad incluida
+## Modulos
 
-- Auditoria de WalkSpeed, JumpPower y JumpHeight con restauracion de valores autorizados.
-- Deteccion configurable de speed hack, desplazamientos extremos y velocidad fisica anomala.
-- Rate limit independiente por jugador y por RemoteEvent o RemoteFunction.
-- Validacion de cantidad de argumentos, tipos, rangos numericos, vectores, CFrames e instancias.
-- Buffer de evidencias limitado por jugador y puntuacion temporal.
-- Perfiles autorizados para sprint, dash, ragdoll, vehiculos y vuelo.
-- WeaponGuard para herramientas equipadas, municion del servidor, cadencia de disparo y raycast del servidor.
-- Detecciones heuristicas opcionales de noclip y tiempo prolongado en el aire.
-- Kick desactivado por defecto.
-- Scripts Lua sin comentarios.
+- `AntiCheatConfig`: limites y funciones opcionales.
+- `AntiCheatService`: perfiles autorizados, control de movimiento, teletransportes del servidor y evidencias.
+- `RemoteGuard`: rate limit, limites de payload, comprobacion de tipos y validacion de argumentos.
+- `WeaponGuard`: arma equipada, origen del servidor, municion, cadencia y raycast del servidor.
+- `CombatGuard`: verificacion de objetivo, rango, linea de vision, equipo y daño maximo.
+- `EconomyGuard`: transacciones de moneda enteras, acotadas y ligadas a valores del jugador.
+- `CanaryGuard`: RemoteEvent trampa opcional para detectar clientes que disparan remotos reservados.
+- `AntiCheatBootstrap`: inicializacion y limpieza.
 
 ## Instalacion con Rojo
 
-Desde la carpeta del proyecto ejecuta:
+Desde esta carpeta ejecuta:
 
 ```bash
-rojo build -o RobloxAntiCheatV3.rbxlx
+rojo build -o RobloxAntiCheatV4.rbxlx
 ```
 
-Abre el archivo generado en Roblox Studio. El proyecto coloca los modulos y el Script de inicio dentro de `ServerScriptService/AntiCheat`.
+Abre el archivo en Roblox Studio. Todos los modulos se colocan dentro de `ServerScriptService/AntiCheat`.
 
 ## Instalacion manual
 
-Crea `ServerScriptService/AntiCheat` y agrega:
+Crea `ServerScriptService/AntiCheat` y crea los siguientes objetos:
 
-- `AntiCheatConfig` como ModuleScript.
-- `AntiCheatService` como ModuleScript.
-- `RemoteGuard` como ModuleScript.
-- `WeaponGuard` como ModuleScript.
-- `AntiCheatBootstrap` como Script.
+- ModuleScript: `AntiCheatConfig`
+- ModuleScript: `AntiCheatService`
+- ModuleScript: `RemoteGuard`
+- ModuleScript: `WeaponGuard`
+- ModuleScript: `CombatGuard`
+- ModuleScript: `EconomyGuard`
+- ModuleScript: `CanaryGuard`
+- Script: `AntiCheatBootstrap`
 
-Copia los archivos Lua de `src/ServerScriptService/AntiCheat` a sus instancias correspondientes.
+Copia el contenido de cada archivo de `src/ServerScriptService/AntiCheat`.
 
-## API de movimiento
+## Movimiento autorizado
 
-Usa esta API solo desde Scripts del servidor. Nunca permitas que un LocalScript elija su propio perfil o invoque directamente estas funciones.
+Solo los Scripts del servidor deben cambiar perfiles:
 
 ```lua
 local AntiCheat = require(game.ServerScriptService.AntiCheat.AntiCheatService)
 
 AntiCheat.SetMovementProfile(player, {
-    MaxWalkSpeed = 26,
-    MaxHorizontalSpeed = 58
+    MaxWalkSpeed = 24,
+    MaxHorizontalSpeed = 48
 })
 
 task.delay(8, function()
@@ -56,14 +57,20 @@ task.delay(8, function()
 end)
 ```
 
-Antes de dash o teletransporte controlado por el servidor:
+Dash, impulso y teletransporte:
 
 ```lua
 AntiCheat.GrantMovementGrace(player, 1.5)
 character:PivotTo(destination)
 ```
 
-Para ragdoll:
+O utiliza el helper que valida el destino y concede la ventana de gracia:
+
+```lua
+AntiCheat.TeleportPlayer(player, destinationCFrame, 2)
+```
+
+Ragdoll o movimiento por fisica:
 
 ```lua
 AntiCheat.SetMovementProfile(player, {
@@ -71,29 +78,48 @@ AntiCheat.SetMovementProfile(player, {
 })
 ```
 
-Al terminar el ragdoll:
+Restablece el perfil cuando termine. Actualiza el perfil desde el servidor antes de cambiar velocidad o salto.
 
-```lua
-AntiCheat.SetMovementProfile(player, {
-    AllowPhysicsMotion = false,
-    MaxWalkSpeed = 16,
-    MaxHorizontalSpeed = false
-})
-```
-
-Para modificar velocidades de manera legitima, actualiza el perfil desde el servidor antes de cambiar las propiedades del Humanoid.
-
-## Proteccion de armas hitscan
-
-Cada arma debe tener un RemoteEvent, una Tool equipada por el jugador, un atributo numerico de municion `Ammo` y un Attachment llamado `Muzzle` dentro del Handle. Si no existe Muzzle, WeaponGuard usa la posicion de Handle.
-
-Ejemplo de Script del servidor:
+## Blindaje de RemoteEvents
 
 ```lua
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
+local Guard = require(game.ServerScriptService.AntiCheat.RemoteGuard)
+local PurchaseRemote = ReplicatedStorage:WaitForChild("PurchaseItem")
 
-local WeaponGuard = require(ServerScriptService.AntiCheat.WeaponGuard)
+Guard.BindEvent(
+    PurchaseRemote,
+    "PurchaseItem",
+    {Capacity = 5, RefillPerSecond = 1, MaxArguments = 1},
+    function(player, itemId)
+        return Guard.IsString(itemId, 1, 40), "invalid_item"
+    end,
+    function(player, itemId)
+        local item = game.ServerStorage.ShopItems:FindFirstChild(itemId)
+        if not item then
+            return
+        end
+        local stats = player:FindFirstChild("leaderstats")
+        local coins = stats and stats:FindFirstChild("Coins")
+        local price = item:GetAttribute("Price")
+        if not coins or not Guard.IsFiniteNumber(price, 0, 100000) or coins.Value < price then
+            return
+        end
+        coins.Value -= price
+        item:Clone().Parent = player:WaitForChild("Backpack")
+    end
+)
+```
+
+RemoteGuard limita frecuencia, argumentos, profundidad y tamaño de tablas, longitud de cadenas e instancias. Los validadores siguen siendo obligatorios para reglas de negocio: tipo de objeto, propiedad, cooldown, dinero y permisos. Nunca confies en precios, daño, objetivos, recompensas ni permisos enviados por el cliente.
+
+## Armas hitscan con autoridad del servidor
+
+Configura Tool con atributo numerico `Ammo`, opcionalmente `MaxAmmo`, y Attachment `Muzzle` dentro del arma:
+
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local WeaponGuard = require(game.ServerScriptService.AntiCheat.WeaponGuard)
 local FireRemote = ReplicatedStorage:WaitForChild("FireWeapon")
 
 WeaponGuard.BindHitscan(
@@ -101,83 +127,63 @@ WeaponGuard.BindHitscan(
     {
         ToolName = "LaserGun",
         AmmoAttribute = "Ammo",
+        MaxAmmoAttribute = "MaxAmmo",
         MuzzleAttachment = "Muzzle",
         FireInterval = 0.18,
-        Range = 450,
-        Capacity = 8,
-        RefillPerSecond = 12
+        Range = 450
     },
     function(player, result, tool)
         if not result then
             return
         end
-
         local model = result.Instance:FindFirstAncestorOfClass("Model")
-        local targetHumanoid = model and model:FindFirstChildOfClass("Humanoid")
-
-        if targetHumanoid and model ~= player.Character and targetHumanoid.Health > 0 then
-            targetHumanoid:TakeDamage(20)
+        local humanoid = model and model:FindFirstChildOfClass("Humanoid")
+        if humanoid and model ~= player.Character then
+            humanoid:TakeDamage(20)
         end
     end
 )
 ```
 
-El cliente debe enviar solamente un Vector3 de direccion normalizado:
+El cliente envia solo `direction.Unit`. El servidor obtiene arma, municion, origen, cadencia y resultado del raycast. El callback debe añadir reglas del juego: equipos, escudos, zonas seguras, headshots, daño y clases de NPC. Nunca uses un objetivo ni un daño enviado por el cliente.
+
+Para recargar usa un Script del servidor y actualiza el atributo desde el servidor. `WeaponGuard.SetAmmo(tool, amount, maxAmmo)` valida valores enteros dentro de los limites.
+
+## Validar daño
+
+Para armas o habilidades que no usen hitscan, valida los objetivos antes de aplicar daño:
 
 ```lua
-FireRemote:FireServer(direction.Unit)
-```
+local CombatGuard = require(game.ServerScriptService.AntiCheat.CombatGuard)
 
-El servidor obtiene la herramienta equipada, origen, municion y cadencia. El servidor calcula el raycast y determina la pieza alcanzada. El cliente nunca envia el objetivo, el daño, el origen, el precio ni el resultado del impacto.
-
-El callback del ejemplo necesita las reglas propias del juego para equipos, escudos, zonas seguras, headshots y armas especiales. Nunca uses el ejemplo sin adaptar esas reglas.
-
-## Proteger otros remotos
-
-RemoteGuard limita y valida RemoteEvents y RemoteFunctions:
-
-```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local ServerScriptService = game:GetService("ServerScriptService")
-
-local Guard = require(ServerScriptService.AntiCheat.RemoteGuard)
-local BuyItem = ReplicatedStorage:WaitForChild("BuyItem")
-
-Guard.BindEvent(
-    BuyItem,
-    "BuyItem",
-    {Capacity = 5, RefillPerSecond = 1, MaxArguments = 1},
-    function(player, itemId)
-        return Guard.IsString(itemId, 1, 40), "invalid_item_id"
-    end,
-    function(player, itemId)
-        local item = game.ServerStorage.ShopItems:FindFirstChild(itemId)
-        if not item then
-            return
-        end
-
-        local price = item:GetAttribute("Price")
-        if not Guard.IsFiniteNumber(price, 0, 1000000) then
-            return
-        end
-
-        local stats = player:FindFirstChild("leaderstats")
-        local coins = stats and stats:FindFirstChild("Coins")
-        if not coins or coins.Value < price then
-            return
-        end
-
-        coins.Value -= price
-        item:Clone().Parent = player:WaitForChild("Backpack")
-    end
+local accepted, reason = CombatGuard.ApplyDamage(
+    attacker,
+    targetHumanoid,
+    25,
+    {
+        MaxRange = 80,
+        RequireLineOfSight = true,
+        AllowFriendlyFire = false
+    }
 )
 ```
 
-Para RemoteFunction, utiliza `Guard.BindFunction`. El wrapper devuelve `true, resultado` o `false, motivo`.
+Este helper aplica comprobaciones generales. Adapta la politica de equipos, escudos, zonas y NPC a las reglas de tu experiencia.
 
-Validadores disponibles: `IsFiniteNumber`, `IsVector3`, `IsCFrame`, `IsString`, `IsInstanceOf`, `IsOwnedByPlayer` y `HasOnlyKeys`.
+## Economia segura
 
-## Evidencias
+```lua
+local EconomyGuard = require(game.ServerScriptService.AntiCheat.EconomyGuard)
+
+local success, result = EconomyGuard.Debit(player, player.leaderstats.Coins, 100)
+if success then
+    print("Nuevo saldo", result)
+end
+```
+
+Las funciones aceptan valores IntValue o NumberValue descendientes del jugador. Llámalas solo desde Scripts del servidor. No expongas una operación de crédito directa a un RemoteEvent que acepte la cantidad del cliente; calcula cantidad y permisos en el servidor.
+
+## Evidencias y revision
 
 ```lua
 local AntiCheat = require(game.ServerScriptService.AntiCheat.AntiCheatService)
@@ -187,27 +193,24 @@ local evidence = AntiCheat.GetEvidence(player)
 local snapshot = AntiCheat.GetSnapshot(player)
 ```
 
-La evidencia se mantiene en memoria del servidor y el buffer tiene un limite por jugador. No es un sistema de baneos persistentes. Si necesitas moderacion persistente, almacena revisiones verificadas con un sistema de DataStore separado y controles de acceso del servidor.
+La evidencia se guarda en memoria y tiene un limite por jugador. Para moderacion persistente utiliza un DataStore desde el servidor, con controles de acceso, retencion y revision humana. No uses solo la puntuacion heuristica para baneos permanentes.
 
-## Configuracion
+## Remote canary opcional
 
-Edita `AntiCheatConfig.lua`:
+`CANARY_ENABLED` esta desactivado por defecto. Si se activa, crea un RemoteEvent reservado en ReplicatedStorage. Ningun LocalScript legitimo debe invocarlo; cada llamada genera una evidencia de alta severidad. No es una proteccion principal y puede generar falsos positivos si un script de tu juego reutiliza el nombre reservado.
 
-- `SPEED_CHECK_ENABLED`: movimiento horizontal anomalo.
-- `TELEPORT_CHECK_ENABLED`: desplazamientos grandes.
-- `ENFORCE_MOVEMENT_PROPERTIES`: restaura propiedades no autorizadas.
-- `VELOCITY_CHECK_ENABLED`: velocidad horizontal fisica muy elevada. Desactivada por defecto.
-- `NOCLIP_CHECK_ENABLED`: raycast heuristico. Desactivada por defecto.
-- `FLIGHT_CHECK_ENABLED`: tiempo prolongado en el aire. Desactivada por defecto.
-- `KICK_ENABLED`: expulsion automatica. Desactivada por defecto.
-- `KICK_SCORE`: umbral de puntuacion si activas el kick.
+## Configuracion y despliegue
 
-## Limites y despliegue seguro
+- `KICK_ENABLED = false` hasta terminar pruebas privadas.
+- `NOCLIP_CHECK_ENABLED = false` y `FLIGHT_CHECK_ENABLED = false` hasta calibrar el mapa.
+- `VELOCITY_CHECK_ENABLED = false` hasta calibrar knockback, ragdoll y fisicas.
+- `CANARY_ENABLED = false` hasta reservar el nombre y comprobar todos los LocalScripts.
+- Ajusta limites a las habilidades reales del juego.
+- Prueba con dos clientes y distintos estados de red.
+- Inspecciona logs y evidencias antes de sancionar.
 
-Ningun anti-cheat generico detecta todos los exploits. Los personajes suelen usar fisica con propiedad de red del cliente, por lo que movimiento y velocidad observados por el servidor son señales, no prueba absoluta.
+## Limites
 
-Noclip, vuelo y velocidad fisica pueden marcar falsos positivos con ragdoll, knockback, plataformas, vehiculos, trampolines, caidas y habilidades. Mantén las heuristicas opcionales desactivadas hasta calibrarlas en un servidor privado.
+Los personajes Roblox pueden usar network ownership del cliente. El servidor observa señales replicadas, pero no puede demostrar con certeza absoluta si cada movimiento procede de un exploit o de fisicas legitimas. No se puede detectar todo aimbot de forma fiable desde un servidor generico. Las defensas mas fuertes son validar el resultado de cada accion en el servidor y no confiar en datos del cliente.
 
-Prueba primero en un servidor de pruebas. Revisa Output, evidencia y telemetria antes de activar kicks. No uses una puntuacion heuristica como unica base para baneos permanentes.
-
-La proteccion real de economia, inventario, combate y progresion requiere que el servidor calcule recompensas, valide propiedad, compruebe cooldowns y determine resultados.
+Este proyecto no ha sido ejecutado dentro de Roblox Studio en el momento de publicarse. Tratalo como una base avanzada que requiere pruebas, calibracion y adaptacion a las mecanicas de tu juego.
