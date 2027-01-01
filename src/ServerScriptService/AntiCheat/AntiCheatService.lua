@@ -196,10 +196,14 @@ function Service.SetMovementProfile(player, profile)
     for _, key in ipairs(numericKeys) do
         local value = profile[key]
         if value ~= nil then
-            if value ~= false and (not finiteNumber(value) or value < 0 or value > 500) then
-                return false
+            if key == "MaxHorizontalSpeed" and value == false then
+                nextProfile[key] = nil
+            else
+                if not finiteNumber(value) or value < 0 or value > 500 then
+                    return false
+                end
+                nextProfile[key] = value
             end
-            nextProfile[key] = value
         end
     end
 
