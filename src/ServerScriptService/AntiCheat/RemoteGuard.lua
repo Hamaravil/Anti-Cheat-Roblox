@@ -1,4 +1,5 @@
 local Service = require(script.Parent:WaitForChild("AntiCheatService"))
+local Config = require(script.Parent:WaitForChild("AntiCheatConfig"))
 
 local RemoteGuard = {}
 
@@ -16,7 +17,7 @@ local function validate(remote, key, options, validator, handler)
     local settings = type(options) == "table" and options or {}
     local capacity = finiteNumber(settings.Capacity) and settings.Capacity or 8
     local refill = finiteNumber(settings.RefillPerSecond) and settings.RefillPerSecond or 4
-    local invalidWeight = finiteNumber(settings.InvalidWeight) and settings.InvalidWeight or 8
+    local invalidWeight = finiteNumber(settings.InvalidWeight) and settings.InvalidWeight or Config.REMOTE_INVALID_FLAG_WEIGHT
 
     return capacity, refill, invalidWeight
 end
