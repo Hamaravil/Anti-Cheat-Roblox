@@ -53,7 +53,7 @@ function CombatGuard.ApplyDamage(attacker, targetHumanoid, amount, options)
         params.IgnoreWater = true
 
         local result = workspace:Raycast(origin, direction, params)
-        if result and not result.Instance:IsDescendantOf(targetCharacter) then
+        if not result or not result.Instance:IsDescendantOf(targetCharacter) then
             return false, "blocked_line_of_sight"
         end
     end
