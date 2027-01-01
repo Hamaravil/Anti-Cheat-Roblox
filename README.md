@@ -203,6 +203,7 @@ La evidencia se guarda en memoria y tiene un limite por jugador. Para moderacion
 
 - `KICK_ENABLED = false` hasta terminar pruebas privadas.
 - `NOCLIP_CHECK_ENABLED = false` y `FLIGHT_CHECK_ENABLED = false` hasta calibrar el mapa.
+- `CANARY_ENABLED = false` hasta reservar el nombre remoto y comprobar que ningun LocalScript lo utiliza.
 - `VELOCITY_CHECK_ENABLED = false` hasta calibrar knockback, ragdoll y fisicas.
 - `CANARY_ENABLED = false` hasta reservar el nombre y comprobar todos los LocalScripts.
 - Ajusta limites a las habilidades reales del juego.
