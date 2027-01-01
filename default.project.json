@@ -1,0 +1,12 @@
+{
+  "name": "RobloxAntiCheat",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "AntiCheat": {
+        "$path": "src/ServerScriptService/AntiCheat"
+      }
+    }
+  }
+}
