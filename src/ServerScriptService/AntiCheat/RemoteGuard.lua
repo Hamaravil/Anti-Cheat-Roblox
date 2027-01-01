@@ -65,6 +65,32 @@ local function inspectValue(value, depth, budget, seen, settings)
         return finiteNumber(value.R) and finiteNumber(value.G) and finiteNumber(value.B)
     end
 
+    if valueType == "UDim" then
+        return finiteNumber(value.Scale) and finiteNumber(value.Offset)
+    end
+
+    if valueType == "UDim2" then
+        return finiteNumber(value.X.Scale)
+            and finiteNumber(value.X.Offset)
+            and finiteNumber(value.Y.Scale)
+            and finiteNumber(value.Y.Offset)
+    end
+
+    if valueType == "Rect" then
+        return finiteNumber(value.Min.X)
+            and finiteNumber(value.Min.Y)
+            and finiteNumber(value.Max.X)
+            and finiteNumber(value.Max.Y)
+    end
+
+    if valueType == "NumberRange" then
+        return finiteNumber(value.Min) and finiteNumber(value.Max)
+    end
+
+    if valueType == "BrickColor" then
+        return finiteNumber(value.Number)
+    end
+
     if valueType == "EnumItem" or valueType == "Instance" then
         if valueType == "Instance" then
             budget.Instances += 1
